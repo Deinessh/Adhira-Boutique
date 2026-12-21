@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   build: {
-    manifest: true,
+    manifest: 'manifest.json',
     outDir: 'dist',
     rollupOptions: {
       input: 'src/app.js',

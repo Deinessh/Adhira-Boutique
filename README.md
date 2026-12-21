@@ -32,4 +32,9 @@ npm run build
 npm start
 ```
 
+## Vercel Deployment
+The project includes:
+- `vercel.json` — Builds with `vite build`, serves `dist/assets/*` & `dist/images/*` directly from Vercel's CDN, and routes all storefront URLs through `api/index.js`
+- `api/index.js` — Serverless Function entrypoint exporting the Express Inertia.js app from `server.js`
+
 Open `http://localhost:5173`.

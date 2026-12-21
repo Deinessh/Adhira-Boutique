@@ -18,14 +18,41 @@ import {
 } from './src/data/catalog.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const isProd = process.env.NODE_ENV === 'production'
+const isVercel = Boolean(process.env.VERCEL)
+const isProd = process.env.NODE_ENV === 'production' || isVercel
 const PORT = Number(process.env.PORT || 5173)
+
+function findManifestPath() {
+  const candidates = [
+    path.join(__dirname, 'dist', 'manifest.json'),
+    path.join(process.cwd(), 'dist', 'manifest.json'),
+    path.join(__dirname, '..', 'dist', 'manifest.json'),
+    path.join(__dirname, 'dist', '.vite', 'manifest.json'),
+    path.join(process.cwd(), 'dist', '.vite', 'manifest.json'),
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p
+  }
+  return null
+}
+
+function loadManifest() {
+  const manifestPath = findManifestPath()
+  if (!manifestPath) return { manifest: null, raw: '' }
+  try {
+    const raw = fs.readFileSync(manifestPath, 'utf8')
+    return { manifest: JSON.parse(raw), raw }
+  } catch (err) {
+    console.error('Failed to read Vite manifest:', err)
+    return { manifest: null, raw: '' }
+  }
+}
+
+const manifestCache = isProd ? loadManifest() : { manifest: null, raw: '' }
 
 const ASSET_VERSION = crypto
   .createHash('md5')
-  .update(isProd && fs.existsSync(path.join(__dirname, 'dist/.vite/manifest.json'))
-    ? fs.readFileSync(path.join(__dirname, 'dist/.vite/manifest.json'))
-    : 'adhira-dev-v1')
+  .update(manifestCache.raw || 'adhira-dev-v1')
   .digest('hex')
   .slice(0, 12)
 
@@ -99,33 +126,36 @@ function buildHtml(pageObj, manifest, viteDev) {
 </html>`
 }
 
-async function startServer() {
+function homeProps() {
+  return {
+    heroSlides: HERO_SLIDES,
+    quickLinks: QUICK_LINKS,
+    collections: COLLECTIONS,
+    bestSellers: PRODUCTS.filter((p) => p.isBestSeller),
+    newArrivals: PRODUCTS.filter((p) => p.isNewArrival),
+    testimonials: TESTIMONIALS,
+    clientDiary: CLIENT_DIARY,
+    blogPosts: BLOG_POSTS,
+    reviews: REVIEWS,
+    instagramPosts: INSTAGRAM_POSTS,
+  }
+}
+
+export function createApp({ vite = null } = {}) {
   const app = express()
   app.use(express.json())
   app.use(express.urlencoded({ extended: true }))
 
-  let vite = null
-  let manifest = null
-
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite')
-    vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'custom',
-    })
+  if (vite) {
     app.use(vite.middlewares)
-  } else {
-    const manifestPath = path.join(__dirname, 'dist/.vite/manifest.json')
-    if (fs.existsSync(manifestPath)) {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-    }
+  } else if (!isVercel) {
     app.use(express.static(path.join(__dirname, 'dist'), { index: false }))
     app.use(express.static(path.join(__dirname, 'public'), { index: false }))
   }
 
-  // Genuine Inertia.js server protocol helper
   async function renderInertia(req, res, component, props = {}) {
-    const url = req.originalUrl
+    const rawUrl = req.originalUrl || '/'
+    const url = rawUrl.startsWith('/api/index') ? '/' : rawUrl
     const page = {
       component,
       props: {
@@ -162,7 +192,8 @@ async function startServer() {
       return res.status(200).json(page)
     }
 
-    let html = buildHtml(page, manifest, !isProd)
+    const manifest = manifestCache.manifest || loadManifest().manifest
+    let html = buildHtml(page, manifest, Boolean(vite))
     if (vite) {
       html = await vite.transformIndexHtml(url, html)
     }
@@ -171,18 +202,7 @@ async function startServer() {
 
   // Storefront Routes
   app.get('/', (req, res) => {
-    renderInertia(req, res, 'Home', {
-      heroSlides: HERO_SLIDES,
-      quickLinks: QUICK_LINKS,
-      collections: COLLECTIONS,
-      bestSellers: PRODUCTS.filter((p) => p.isBestSeller),
-      newArrivals: PRODUCTS.filter((p) => p.isNewArrival),
-      testimonials: TESTIMONIALS,
-      clientDiary: CLIENT_DIARY,
-      blogPosts: BLOG_POSTS,
-      reviews: REVIEWS,
-      instagramPosts: INSTAGRAM_POSTS,
-    })
+    renderInertia(req, res, 'Home', homeProps())
   })
 
   app.get('/collections/:slug?', (req, res) => {
@@ -192,7 +212,8 @@ async function startServer() {
         ? {
             slug: 'all',
             title: 'All Collections',
-            subtitle: 'Handcrafted bridal couture, Kanchipuram silk sarees, Aari blouses, designer gowns & family ensembles from Lawspet, Puducherry.',
+            subtitle:
+              'Handcrafted bridal couture, Kanchipuram silk sarees, Aari blouses, designer gowns & family ensembles from Lawspet, Puducherry.',
             image: '/images/hero-bridal.jpg',
           }
         : slug === 'best-sellers'
@@ -224,9 +245,7 @@ async function startServer() {
     } else if (slug === 'sale') {
       items = PRODUCTS.filter((p) => p.compareAtPrice && p.compareAtPrice > p.price)
     } else if (slug !== 'all' && slug !== 'ready-to-ship') {
-      const matched = PRODUCTS.filter(
-        (p) => p.collection === slug || p.tags?.includes(slug)
-      )
+      const matched = PRODUCTS.filter((p) => p.collection === slug || p.tags?.includes(slug))
       if (matched.length > 0) items = matched
     } else if (slug === 'ready-to-ship') {
       items = PRODUCTS.filter((p) => p.readyToShip)
@@ -261,23 +280,45 @@ async function startServer() {
 
   app.get('/journal/:slug?', (req, res) => {
     const selectedSlug = req.params.slug || null
-    const selectedPost = selectedSlug
-      ? BLOG_POSTS.find((b) => b.slug === selectedSlug) || null
-      : null
+    const selectedPost = selectedSlug ? BLOG_POSTS.find((b) => b.slug === selectedSlug) || null : null
     renderInertia(req, res, 'Journal', {
       blogPosts: BLOG_POSTS,
       selectedPost,
     })
   })
 
-  // Fallback to Home
+  // Render Home safely for any unmatched route (avoids redirect loops on Vercel rewrites)
   app.use((req, res) => {
-    res.redirect('/')
+    renderInertia(req, res, 'Home', homeProps())
   })
 
-  app.listen(PORT, () => {
-    console.log(`Adhira Boutique (Vue 3 + Inertia.js) running at http://localhost:${PORT}`)
-  })
+  return app
 }
 
-startServer()
+// Default export for Vercel Serverless Functions
+const app = createApp()
+export default app
+
+// Run local server only when executed directly (`node server.js`), never inside Vercel Functions
+const isDirectRun =
+  !isVercel && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (isDirectRun) {
+  ;(async () => {
+    if (!isProd) {
+      const { createServer: createViteServer } = await import('vite')
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'custom',
+      })
+      const devApp = createApp({ vite })
+      devApp.listen(PORT, () => {
+        console.log(`Adhira Boutique (Vue 3 + Inertia.js dev) running at http://localhost:${PORT}`)
+      })
+    } else {
+      app.listen(PORT, () => {
+        console.log(`Adhira Boutique (Vue 3 + Inertia.js) running at http://localhost:${PORT}`)
+      })
+    }
+  })()
+}
