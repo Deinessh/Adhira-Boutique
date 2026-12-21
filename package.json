@@ -1,0 +1,22 @@
+{
+  "name": "adhira-boutique",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "vite build",
+    "preview": "cross-env NODE_ENV=production node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@inertiajs/vue3": "^2.0.0",
+    "express": "^4.21.2",
+    "lucide-vue-next": "^0.475.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.2.0"
+  }
+}
